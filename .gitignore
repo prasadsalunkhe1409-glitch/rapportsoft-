@@ -1,0 +1,19 @@
+# Dependencies and generated build output
+node_modules/
+**/node_modules/
+frontend/login-page/dist/
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+**/.env
+**/.env.*
+!**/.env.example
+
+# Logs and local OS/editor files
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
