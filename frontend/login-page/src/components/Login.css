@@ -217,6 +217,43 @@
 }
 .role-field small{ display:block; margin-top:6px; color:#e5e7eb; font-size:12px; }
 
+.login-method-switch{
+    display:grid;
+    grid-template-columns:1fr 1fr;
+    gap:4px;
+    margin:-18px 0 24px;
+    padding:4px;
+    border:1px solid rgba(255,255,255,.3);
+    border-radius:12px;
+    background:rgba(15,23,42,.14);
+}
+.login-method-switch button{
+    padding:10px;
+    border:0;
+    border-radius:9px;
+    background:transparent;
+    color:#fff;
+    font:inherit;
+    font-size:14px;
+    font-weight:600;
+    cursor:pointer;
+}
+.login-method-switch button.active{ background:#fff; color:#1d4ed8; }
+.otp-resend{
+    display:block;
+    margin:-12px 0 18px auto;
+    padding:0;
+    border:0;
+    background:transparent;
+    color:#fff;
+    font:inherit;
+    font-size:13px;
+    font-weight:600;
+    cursor:pointer;
+}
+.otp-resend:hover{ text-decoration:underline; }
+.otp-resend:disabled{ cursor:not-allowed; opacity:.7; }
+
 /* ==============================
    LOGIN BUTTON
 ================================= */

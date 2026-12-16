@@ -1,16 +1,22 @@
 import "./Login.css";
 import { useState } from "react";
-import { useGoogleLogin } from "@react-oauth/google";
 import {
   FaEnvelope,
   FaLock,
   FaEye,
   FaEyeSlash,
 } from "react-icons/fa";
-import { FcGoogle } from "react-icons/fc";
 import API from "../api";
 
 const onAuthenticated = () => window.dispatchEvent(new Event("auth-changed"));
+
+const getRequestErrorMessage = (error, fallback) => {
+  if (error.response?.data?.message) return error.response.data.message;
+  if (error.code === "ERR_NETWORK") {
+    return "Cannot reach the authentication server. Start the backend with npm run dev from the backend folder.";
+  }
+  return fallback;
+};
 
 const getLoginMessage = (role) => {
   const roleNames = {
@@ -31,14 +37,15 @@ function Login() {
   const [authLoading, setAuthLoading] = useState(false);
   const [authMessage, setAuthMessage] = useState("");
   const [authError, setAuthError] = useState("");
+  const [loginMethod, setLoginMethod] = useState("password");
+  const [otpCode, setOtpCode] = useState("");
+  const [otpRequested, setOtpRequested] = useState(false);
   const [forgotPasswordOpen, setForgotPasswordOpen] = useState(false);
   const [resetEmail, setResetEmail] = useState("");
   const [resetMessage, setResetMessage] = useState("");
   const [resetUrl, setResetUrl] = useState("");
   const [resetError, setResetError] = useState("");
   const [resetLoading, setResetLoading] = useState(false);
-  const googleClientId = import.meta.env.VITE_GOOGLE_CLIENT_ID;
-
   const [formData, setFormData] = useState({
     name: "",
     email: "",
@@ -51,6 +58,10 @@ function Login() {
       ...formData,
       [e.target.name]: e.target.value,
     });
+    if (e.target.name === "email" || e.target.name === "role") {
+      setOtpCode("");
+      setOtpRequested(false);
+    }
   };
 
   const handleAuthSubmit = async (event) => {
@@ -58,6 +69,36 @@ function Login() {
     setAuthLoading(true);
     setAuthMessage("");
     setAuthError("");
+
+    if (!isSignUp && loginMethod === "otp") {
+      try {
+        if (!otpRequested) {
+          const response = await API.post("/auth/request-login-otp", {
+            email: formData.email.trim(),
+            role: formData.role,
+          });
+          setOtpRequested(true);
+          setAuthMessage(response.data.developmentOtp
+            ? `${response.data.message} Your local test code is ${response.data.developmentOtp}.`
+            : response.data.message);
+          return;
+        }
+
+        const response = await API.post("/auth/verify-login-otp", {
+          email: formData.email.trim(),
+          role: formData.role,
+          code: otpCode,
+        });
+        localStorage.setItem("token", response.data.token);
+        setAuthMessage(getLoginMessage(response.data.user.role));
+        onAuthenticated();
+      } catch (error) {
+        setAuthError(getRequestErrorMessage(error, "Email-code sign-in failed."));
+      } finally {
+        setAuthLoading(false);
+      }
+      return;
+    }
 
     if (isSignUp && formData.password !== confirmPassword) {
       setAuthError("Passwords do not match.");
@@ -88,7 +129,7 @@ function Login() {
         onAuthenticated();
       }
     } catch (error) {
-      setAuthError(error.response?.data?.message || (isSignUp ? "Sign up failed." : "Login failed."));
+      setAuthError(getRequestErrorMessage(error, isSignUp ? "Sign up failed." : "Login failed."));
     } finally {
       setAuthLoading(false);
     }
@@ -100,21 +141,35 @@ function Login() {
     setConfirmPassword("");
     setAuthMessage("");
     setAuthError("");
+    setOtpCode("");
+    setOtpRequested(false);
   };
 
-  const handleGoogleSuccess = async (tokenResponse) => {
+  const changeLoginMethod = (method) => {
+    setLoginMethod(method);
+    setOtpCode("");
+    setOtpRequested(false);
+    setAuthMessage("");
+    setAuthError("");
+  };
+
+  const resendLoginOtp = async () => {
+    setAuthLoading(true);
+    setAuthMessage("");
+    setAuthError("");
+    setOtpCode("");
     try {
-      const res = await API.post("/auth/google", {
-        accessToken: tokenResponse.access_token,
+      const response = await API.post("/auth/request-login-otp", {
+        email: formData.email.trim(),
         role: formData.role,
       });
-      localStorage.setItem("token", res.data.token);
-      setAuthError("");
-      setAuthMessage(getLoginMessage(res.data.user.role));
-      onAuthenticated();
+      setAuthMessage(response.data.developmentOtp
+        ? `${response.data.message} Your local test code is ${response.data.developmentOtp}.`
+        : `${response.data.message} If a code was already sent, wait one minute before requesting another.`);
     } catch (error) {
-      setAuthMessage("");
-      setAuthError(error.response?.data?.message || "Google sign-in failed");
+      setAuthError(getRequestErrorMessage(error, "Unable to request a new sign-in code."));
+    } finally {
+      setAuthLoading(false);
     }
   };
 
@@ -130,7 +185,7 @@ function Login() {
       setResetMessage(response.data.message);
       setResetUrl(response.data.resetUrl || "");
     } catch (error) {
-      setResetError(error.response?.data?.message || "Unable to send a reset email right now.");
+      setResetError(getRequestErrorMessage(error, "Unable to send a reset email right now."));
     } finally {
       setResetLoading(false);
     }
@@ -167,6 +222,27 @@ function Login() {
           <p className="subtitle">
             {isSignUp ? "Sign up to get started with RapportSoft." : "Login to continue your journey."}
           </p>
+
+          {!isSignUp && (
+            <div className="login-method-switch" role="group" aria-label="Choose sign-in method">
+              <button
+                type="button"
+                className={loginMethod === "password" ? "active" : ""}
+                aria-pressed={loginMethod === "password"}
+                onClick={() => changeLoginMethod("password")}
+              >
+                Password
+              </button>
+              <button
+                type="button"
+                className={loginMethod === "otp" ? "active" : ""}
+                aria-pressed={loginMethod === "otp"}
+                onClick={() => changeLoginMethod("otp")}
+              >
+                Email OTP
+              </button>
+            </div>
+          )}
 
           <form onSubmit={handleAuthSubmit}>
           {isSignUp && (
@@ -239,9 +315,32 @@ function Login() {
 
           </div>
 
+          {!isSignUp && loginMethod === "otp" && otpRequested && (
+            <>
+              <div className="input-group">
+                <input
+                  type="text"
+                  name="otpCode"
+                  placeholder="6-digit email code"
+                  aria-label="6-digit email verification code"
+                  autoComplete="one-time-code"
+                  inputMode="numeric"
+                  pattern="[0-9]{6}"
+                  maxLength={6}
+                  required
+                  value={otpCode}
+                  onChange={(event) => setOtpCode(event.target.value.replace(/\D/g, "").slice(0, 6))}
+                />
+              </div>
+              <button className="otp-resend" type="button" onClick={resendLoginOtp} disabled={authLoading}>
+                Request a new code
+              </button>
+            </>
+          )}
+
           {/* Password */}
 
-          <div className="input-group">
+          {(isSignUp || loginMethod === "password") && <div className="input-group">
 
             <FaLock className="icon" />
 
@@ -267,7 +366,7 @@ function Login() {
               )}
             </span>
 
-          </div>
+          </div>}
 
           {isSignUp && (
             <div className="input-group">
@@ -285,7 +384,7 @@ function Login() {
             </div>
           )}
 
-          {!isSignUp && (
+          {!isSignUp && loginMethod === "password" && (
           <div className="options">
 
             <label>
@@ -313,26 +412,11 @@ function Login() {
           {authError && <p className="auth-feedback error" role="alert">{authError}</p>}
 
           <button className="login-btn" type="submit" disabled={authLoading}>
-            {authLoading ? (isSignUp ? "Creating account…" : "Signing in…") : (isSignUp ? "Create Account" : "Sign In")}
+            {authLoading
+              ? (isSignUp ? "Creating account…" : loginMethod === "otp" && !otpRequested ? "Sending code…" : "Signing in…")
+              : (isSignUp ? "Create Account" : loginMethod === "otp" ? otpRequested ? "Verify code" : "Send sign-in code" : "Sign In")}
           </button>
           </form>
-
-          {!isSignUp && <>
-          <div className="divider">
-            <span>OR</span>
-          </div>
-
-          {/* Google */}
-
-          {googleClientId ? (
-            <GoogleSignInButton onSuccess={handleGoogleSuccess} />
-          ) : (
-            <button className="google-btn" type="button" disabled title="Set VITE_GOOGLE_CLIENT_ID to enable Google sign-in">
-              <FcGoogle size={22} />
-              Continue with Google
-            </button>
-          )}
-          </>}
 
           <p className="signup">
 
@@ -384,20 +468,6 @@ function Login() {
       </div>
 
     </div>
-  );
-}
-
-function GoogleSignInButton({ onSuccess }) {
-  const startGoogleLogin = useGoogleLogin({
-    onSuccess,
-    onError: () => alert("Google sign-in failed. Please try again."),
-  });
-
-  return (
-    <button className="google-btn" type="button" onClick={() => startGoogleLogin()}>
-      <FcGoogle size={22} />
-      Continue with Google
-    </button>
   );
 }
 

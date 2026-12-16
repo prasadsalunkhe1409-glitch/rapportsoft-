@@ -7,8 +7,11 @@ const connectDB = async () => {
     console.log("✅ MongoDB Connected Successfully");
   } catch (error) {
     console.log("❌ MongoDB Connection Error:", error.message);
-    process.exit(1);
+    console.log("Check that MongoDB Atlas Network Access allows this machine's public IP and that MONGO_URI credentials are valid.");
+    return false;
   }
+
+  return true;
 };
 
 module.exports = connectDB;

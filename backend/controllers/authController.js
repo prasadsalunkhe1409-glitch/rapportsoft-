@@ -4,6 +4,10 @@ const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const nodemailer = require("nodemailer");
 const ALLOWED_ROLES = ["admin", "manager", "employee", "viewer"];
+const LOGIN_OTP_TTL_MS = 10 * 60 * 1000;
+const LOGIN_OTP_RESEND_DELAY_MS = 60 * 1000;
+const LOGIN_OTP_MAX_ATTEMPTS = 5;
+const LOGIN_OTP_MESSAGE = "If an account exists for this email and role, a verification code has been sent.";
 
 const createToken = (userId, role) => jwt.sign(
     { id: userId, role },
@@ -17,6 +21,11 @@ const safeUser = (user) => ({
     email: user.email,
     role: user.role || "employee",
 });
+
+const hashLoginOtp = (userId, code) => crypto
+    .createHmac("sha256", process.env.JWT_SECRET)
+    .update(`${userId}:${code}`)
+    .digest("hex");
 
 // Register
 exports.register = async (req, res) => {
@@ -170,6 +179,133 @@ exports.login = async (req, res) => {
             success: false,
             message: "Server Error"
         });
+    }
+};
+
+exports.requestLoginOtp = async (req, res) => {
+    try {
+        const { email, role } = req.body;
+        if (typeof email !== "string" || !email.trim() || !ALLOWED_ROLES.includes(role)) {
+            return res.status(400).json({ success: false, message: "Enter a valid email address and company role" });
+        }
+
+        const user = await User.findOne({ email: email.trim().toLowerCase() });
+        if (!user || (user.role || "employee") !== role) {
+            return res.json({ success: true, message: LOGIN_OTP_MESSAGE });
+        }
+
+        const now = new Date();
+        if (user.loginOtpRequestedAt && now - user.loginOtpRequestedAt < LOGIN_OTP_RESEND_DELAY_MS) {
+            return res.json({ success: true, message: LOGIN_OTP_MESSAGE });
+        }
+
+        const smtpConfigured = Boolean(process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASS);
+        const localCodeEnabled = process.env.NODE_ENV !== "production" && process.env.OTP_DEV_MODE !== "false";
+        if (!smtpConfigured && !localCodeEnabled) {
+            return res.status(503).json({
+                success: false,
+                message: "Email delivery is not configured. Configure SMTP on the backend, or enable OTP_DEV_MODE for local testing.",
+            });
+        }
+
+        const code = crypto.randomInt(100000, 1000000).toString();
+        user.loginOtpHash = hashLoginOtp(user._id, code);
+        user.loginOtpExpiresAt = new Date(now.getTime() + LOGIN_OTP_TTL_MS);
+        user.loginOtpRequestedAt = now;
+        user.loginOtpAttempts = 0;
+        await user.save();
+
+        if (!smtpConfigured) {
+            return res.json({
+                success: true,
+                message: "For local development, enter the one-time code shown here. It expires in 10 minutes.",
+                developmentOtp: code,
+            });
+        }
+
+        const transporter = nodemailer.createTransport({
+            host: process.env.SMTP_HOST,
+            port: Number(process.env.SMTP_PORT || 587),
+            secure: process.env.SMTP_SECURE === "true",
+            auth: { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS },
+        });
+
+        try {
+            await transporter.sendMail({
+                from: process.env.SMTP_FROM || process.env.SMTP_USER,
+                to: user.email,
+                subject: "Your RapportSoft sign-in code",
+                text: `Your RapportSoft sign-in code is ${code}. It expires in 10 minutes. If you did not request it, you can ignore this email.`,
+                html: `<p>Your RapportSoft sign-in code is:</p><p style="font-size:24px;font-weight:bold;letter-spacing:4px">${code}</p><p>It expires in 10 minutes. If you did not request it, you can ignore this email.</p>`,
+            });
+        } catch (mailError) {
+            user.loginOtpHash = undefined;
+            user.loginOtpExpiresAt = undefined;
+            user.loginOtpRequestedAt = undefined;
+            await user.save();
+            throw mailError;
+        }
+
+        return res.json({ success: true, message: LOGIN_OTP_MESSAGE });
+    } catch (error) {
+        console.error("Login OTP request error:", error.message);
+        return res.status(500).json({ success: false, message: "Unable to send a sign-in code right now" });
+    }
+};
+
+exports.verifyLoginOtp = async (req, res) => {
+    try {
+        const { email, role, code } = req.body;
+        if (typeof email !== "string" || !email.trim() || !ALLOWED_ROLES.includes(role) ||
+            typeof code !== "string" || !/^\d{6}$/.test(code)) {
+            return res.status(400).json({ success: false, message: "Enter your email, company role, and 6-digit code" });
+        }
+
+        const user = await User.findOne({ email: email.trim().toLowerCase() });
+        const invalidCodeMessage = "The code is invalid or expired. Request a new code and try again.";
+        if (!user || (user.role || "employee") !== role || !user.loginOtpHash ||
+            !user.loginOtpExpiresAt || user.loginOtpExpiresAt <= new Date()) {
+            return res.status(401).json({ success: false, message: invalidCodeMessage });
+        }
+
+        if (user.loginOtpAttempts >= LOGIN_OTP_MAX_ATTEMPTS) {
+            user.loginOtpHash = undefined;
+            user.loginOtpExpiresAt = undefined;
+            user.loginOtpRequestedAt = undefined;
+            user.loginOtpAttempts = 0;
+            await user.save();
+            return res.status(401).json({ success: false, message: invalidCodeMessage });
+        }
+
+        user.loginOtpAttempts += 1;
+        const expectedHash = Buffer.from(user.loginOtpHash, "hex");
+        const suppliedHash = Buffer.from(hashLoginOtp(user._id, code), "hex");
+        const isMatch = expectedHash.length === suppliedHash.length && crypto.timingSafeEqual(expectedHash, suppliedHash);
+        if (!isMatch) {
+            if (user.loginOtpAttempts >= LOGIN_OTP_MAX_ATTEMPTS) {
+                user.loginOtpHash = undefined;
+                user.loginOtpExpiresAt = undefined;
+                user.loginOtpRequestedAt = undefined;
+                user.loginOtpAttempts = 0;
+            }
+            await user.save();
+            return res.status(401).json({ success: false, message: invalidCodeMessage });
+        }
+
+        user.loginOtpHash = undefined;
+        user.loginOtpExpiresAt = undefined;
+        user.loginOtpRequestedAt = undefined;
+        user.loginOtpAttempts = 0;
+        await user.save();
+
+        return res.json({
+            success: true,
+            token: createToken(user._id, user.role || "employee"),
+            user: safeUser(user),
+        });
+    } catch (error) {
+        console.error("Login OTP verification error:", error.message);
+        return res.status(500).json({ success: false, message: "Unable to verify the sign-in code right now" });
     }
 };
 
